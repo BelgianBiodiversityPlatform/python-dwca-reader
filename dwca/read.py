@@ -1,5 +1,6 @@
 """High-level classes to open and read DarwinCore Archive."""
 
+import csv
 import os
 import tarfile
 import tempfile
@@ -204,6 +205,8 @@ class DwCAReader(object):
 
         This method wraps pandas.read_csv() and accept the same keyword arguments. The following arguments will be
         ignored (because they are set appropriately for the data file): `delimiter`, `skiprows`, `header` and `names`.
+        `encoding` and the quoting arguments (`quoting`, `quotechar`) default to what the Metafile declares for the
+        data file, but an explicit value takes precedence.
 
         :param relative_path: path to the data file (relative to the archive root).
         :type relative_path: str
@@ -238,6 +241,17 @@ class DwCAReader(object):
         kwargs["skiprows"] = datafile_descriptor.lines_to_ignore
         kwargs["header"] = None
         kwargs["names"] = datafile_descriptor.short_headers
+        # The Metafile also declares the file's encoding and quoting, and read_csv has to
+        # follow them like row iteration does, or the same archive reads differently here:
+        # a latin-1 data file crashes read_csv with UnicodeDecodeError, and with
+        # fieldsEnclosedBy="" a quote character in the data is stripped from the values
+        # or, when unbalanced, swallows rows outright. setdefault, not assignment, so an
+        # explicit argument still wins (it always did for these).
+        kwargs.setdefault("encoding", datafile_descriptor.file_encoding)
+        if datafile_descriptor.fields_enclosed_by == "":
+            kwargs.setdefault("quoting", csv.QUOTE_NONE)
+        else:
+            kwargs.setdefault("quotechar", datafile_descriptor.fields_enclosed_by)
 
         df_or_textreader = read_csv(
             self.absolute_temporary_path(relative_path), **kwargs
