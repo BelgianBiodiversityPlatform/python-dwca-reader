@@ -12,6 +12,7 @@ from dwca.files import CSVDataFile
 from dwca.read import DwCAReader
 from dwca.rows import CoreRow, ExtensionRow
 from dwca.vendor import _has_pandas
+from .archive_builder import build_archive, temp_archive_dir, TERM_PREFIX
 from .helpers import sample_data_path
 import pytest
 
@@ -27,7 +28,7 @@ requires_pandas = unittest.skipUnless(_has_pandas, "pandas is not installed")
 class TestPandasIntegration(unittest.TestCase):
     """Tests of Pandas integration features."""
 
-    # TODO: test weirder archives (encoding, lime termination, ...)
+    # TODO: test weirder archives (line termination, ...)
 
     def test_missing_extension_path(self):
         with pytest.raises(InvalidArchive):
@@ -64,6 +65,92 @@ class TestPandasIntegration(unittest.TestCase):
                 "tetraodon fluviatilis",
                 "betta splendens",
             ]
+
+    @requires_pandas
+    def test_pd_read_declared_encoding(self):
+        """pd_read decodes the data file with the encoding the Metafile declares.
+
+        Row iteration always did; read_csv used to be left on its default (utf-8), so
+        the same latin-1 archive iterated fine but crashed pd_read with
+        UnicodeDecodeError.
+        """
+        path = build_archive(
+            temp_archive_dir(self),
+            rows=[["1", "caf\xe9"], ["2", "Li\xe8ge"]],
+            encoding="latin-1",
+        )
+
+        with DwCAReader(path) as dwca:
+            df = dwca.pd_read("occurrence.txt")
+
+            assert df["term1"].values.tolist() == ["caf\xe9", "Li\xe8ge"]
+
+    @requires_pandas
+    def test_pd_read_explicit_encoding_wins(self):
+        """An explicit encoding argument overrides the one the Metafile declares."""
+        # The data file's bytes are utf-8 although the Metafile says latin-1.
+        path = build_archive(
+            temp_archive_dir(self),
+            rows=[],
+            columns=2,
+            encoding="latin-1",
+            raw_payload="1\tcaf\xe9\n".encode("utf-8"),
+        )
+
+        with DwCAReader(path) as dwca:
+            df = dwca.pd_read("occurrence.txt", encoding="utf-8")
+
+            assert df["term1"].values.tolist() == ["caf\xe9"]
+
+    @requires_pandas
+    def test_pd_read_no_enclosure_keeps_quote_characters(self):
+        """With fieldsEnclosedBy="", a quote character is ordinary data.
+
+        Row iteration keeps it; read_csv used to apply its default quoting and
+        silently stripped the quotes from '"quoted"'.
+        """
+        path = build_archive(
+            temp_archive_dir(self),
+            rows=[["1", '"quoted"'], ["2", '5" pipe']],
+        )
+
+        with DwCAReader(path) as dwca:
+            df = dwca.pd_read("occurrence.txt")
+
+            assert df["term1"].values.tolist() == ['"quoted"', '5" pipe']
+
+    @requires_pandas
+    def test_pd_read_no_enclosure_unbalanced_quote(self):
+        """An unbalanced quote must not swallow the following rows.
+
+        With read_csv's default quoting this archive did not parse at all
+        (ParserError: EOF inside string), although row iteration reads it fine.
+        """
+        path = build_archive(
+            temp_archive_dir(self),
+            rows=[["1", '"5 inch'], ["2", "Mumbai"], ["3", "Borneo"]],
+        )
+
+        with DwCAReader(path) as dwca:
+            df = dwca.pd_read("occurrence.txt")
+
+            assert df["term1"].values.tolist() == ['"5 inch', "Mumbai", "Borneo"]
+
+    @requires_pandas
+    def test_pd_read_declared_enclosure_character(self):
+        """A non-default enclosure character declared in the Metafile is honored."""
+        path = build_archive(
+            temp_archive_dir(self),
+            rows=[["1", "it's"], ["2", "plain"]],
+            fields_enclosed_by="'",
+        )
+
+        with DwCAReader(path) as dwca:
+            iterated = [row.data[TERM_PREFIX + "term1"] for row in dwca]
+            df = dwca.pd_read("occurrence.txt")
+
+            assert iterated == ["it's", "plain"]
+            assert df["term1"].values.tolist() == iterated
 
     @requires_pandas
     def test_pd_read_chunked_default_value(self):
