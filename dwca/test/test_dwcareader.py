@@ -12,6 +12,7 @@ from dwca.files import CSVDataFile
 from dwca.read import DwCAReader
 from dwca.rows import CoreRow, ExtensionRow
 from dwca.vendor import _has_pandas
+from .archive_builder import build_archive, temp_archive_dir
 from .helpers import sample_data_path
 import pytest
 
@@ -124,6 +125,50 @@ class TestPandasIntegration(unittest.TestCase):
             assert "country" in df.columns.values.tolist()
             for country in df["country"].values.tolist():
                 assert country == "Belgium"
+
+    @requires_pandas
+    def test_pd_read_partial_default(self):
+        with DwCAReader(sample_data_path("dwca-partial-default.zip")) as dwca:
+            for keep_na in (True, False):
+                with self.subTest(keep_default_na=keep_na):
+                    df = dwca.pd_read("occurrence.txt", keep_default_na=keep_na)
+                    assert df["country"].tolist() == ["France", "Belgium"]
+
+    @requires_pandas
+    def test_pd_read_partial_default_with_usecols(self):
+        with DwCAReader(sample_data_path("dwca-partial-default.zip")) as dwca:
+            df = dwca.pd_read("occurrence.txt", usecols=["id"])
+            assert list(df.columns) == ["id"]
+
+    @requires_pandas
+    def test_pd_read_typed_defaults(self):
+        path = build_archive(
+            temp_archive_dir(self),
+            rows=[["1", "France", "0"], ["2", "", ""]],
+            terms=[qn("occurrenceID"), qn("country"), qn("individualCount")],
+            defaults={qn("country"): "Belgium", qn("individualCount"): "10"},
+        )
+        with DwCAReader(path) as dwca:
+            df = dwca.pd_read(
+                "occurrence.txt",
+                dtype={"country": "category", "individualCount": "Int64"},
+            )
+            assert df["country"].tolist() == ["France", "Belgium"]
+            assert df["individualCount"].tolist() == [0, 10]
+            assert df["country"].dtype == "category"
+            assert df["individualCount"].dtype == "Int64"
+
+    @requires_pandas
+    def test_pd_read_default_outside_column_range(self):
+        path = build_archive(
+            temp_archive_dir(self),
+            rows=[["1", "0"], ["2", ""]],
+            terms=[qn("occurrenceID"), qn("individualCount")],
+            defaults={qn("individualCount"): "300"},
+        )
+        with DwCAReader(path) as dwca:
+            df = dwca.pd_read("occurrence.txt", dtype={"individualCount": "UInt8"})
+            assert df["individualCount"].tolist() == [0, "300"]
 
     @requires_pandas
     def test_pd_read_utf8_eol_ignored(self):

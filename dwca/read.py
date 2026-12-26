@@ -23,6 +23,33 @@ from dwca.helpers import remove_tree
 from dwca.rows import CoreRow
 
 
+def _fill_default(values, default):
+    """Fill missing cells without replacing recorded values."""
+    from pandas import CategoricalDtype, array, to_numeric
+    from pandas.api.types import is_numeric_dtype
+
+    missing = values.isna() | values.eq("")
+    if not missing.any():
+        return values
+
+    if isinstance(values.dtype, CategoricalDtype):
+        if default not in values.cat.categories:
+            values = values.cat.add_categories([default])
+    elif is_numeric_dtype(values.dtype):
+        # Validate the XML string against the dtype before assignment.
+        # Passing a numeric scalar straight to mask can silently wrap integers.
+        if default:
+            try:
+                value = array([to_numeric(default)], dtype=values.dtype)[0]
+                return values.mask(missing, value)
+            except (TypeError, ValueError, OverflowError):
+                pass
+        # Keep incompatible defaults as text alongside the recorded numbers.
+        values = values.astype(object)
+
+    return values.mask(missing, default)
+
+
 class DwCAReader(object):
     """This class is used to represent a Darwin Core Archive as a whole.
 
@@ -219,10 +246,10 @@ class DwCAReader(object):
 
         .. note::
 
-            Default values of Darwin Core Archive are supported: A column will be added to the DataFrame if a term has
-            a default value in the Metafile (but no corresponding column in the CSV Data File). This is unfortunately
-            not supported in case the value returned by `pandas.read_csv()` is a `TextFileReader` (e.g. when using
-            `chunksize` or `iterator=True`).
+            For a field with a column in the data file, the Metafile default fills empty strings and values
+            that Pandas reads as missing. Use `keep_default_na=False` to retain literal codes such as "NA".
+            A field with only a default adds a constant column. Defaults are not supported when
+            `pandas.read_csv()` returns a `TextFileReader` (e.g. with `chunksize` or `iterator=True`).
         """
         datafile_descriptor = self.get_descriptor_for(
             relative_path
@@ -243,7 +270,7 @@ class DwCAReader(object):
             self.absolute_temporary_path(relative_path), **kwargs
         )
 
-        # Add a column for default values, if present in the file descriptor
+        # A default is a constant only if the field has no column in the data file.
         for field in datafile_descriptor.fields:
             field_default_value = field["default"]
             if field_default_value is not None:
@@ -257,7 +284,13 @@ class DwCAReader(object):
                         "the archive."
                     )
 
-                df_or_textreader[shorten_term(field["term"])] = field_default_value
+                column = shorten_term(field["term"])
+                if field["index"] is None:
+                    df_or_textreader[column] = field_default_value
+                elif column in df_or_textreader:
+                    df_or_textreader[column] = _fill_default(
+                        df_or_textreader[column], field_default_value
+                    )
 
         return df_or_textreader
 

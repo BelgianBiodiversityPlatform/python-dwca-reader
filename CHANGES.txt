@@ -1,3 +1,9 @@
+Unreleased
+----------
+
+- Fixed: pd_read() now fills missing cells with the field default instead of replacing
+  every recorded value in the column. Fields without a column still use a constant.
+
 v0.17.1 (2026-07-28)
 --------------------
 
